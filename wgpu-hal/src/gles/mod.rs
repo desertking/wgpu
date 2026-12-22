@@ -751,7 +751,7 @@ unsafe impl Sync for PipelineInner {}
 #[cfg(send_sync)]
 unsafe impl Send for PipelineInner {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct DepthState {
     function: u32,
     mask: bool,

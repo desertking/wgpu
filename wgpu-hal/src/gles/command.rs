@@ -11,6 +11,35 @@ struct TextureSlotDesc {
     sampler_index: Option<u8>,
 }
 
+#[derive(Clone, PartialEq)]
+struct AppliedTexture {
+    texture: glow::Texture,
+    target: super::BindTarget,
+    aspects: crate::FormatAspects,
+    mip_levels: Range<u32>,
+}
+
+#[derive(Clone, PartialEq)]
+struct AppliedBuffer {
+    target: super::BindTarget,
+    slot: u32,
+    buffer: glow::Buffer,
+    offset: i32,
+    size: i32,
+}
+
+#[derive(Default)]
+struct AppliedState {
+    program: Option<glow::Program>,
+    depth: Option<super::DepthState>,
+    depth_stencil_aspects: Option<crate::FormatAspects>,
+    stencil_func: [Option<(u32, u32, u32)>; 2],
+    stencil_ops: [Option<(u32, super::StencilOps)>; 2],
+    textures: [Option<AppliedTexture>; super::MAX_TEXTURE_SLOTS],
+    samplers: [Option<Option<glow::Sampler>>; super::MAX_TEXTURE_SLOTS],
+    buffers: alloc::vec::Vec<AppliedBuffer>,
+}
+
 pub(super) struct State {
     topology: u32,
     primitive: super::PrimitiveState,
@@ -40,6 +69,7 @@ pub(super) struct State {
     current_immediates_data: [u32; super::MAX_IMMEDIATES],
     end_of_pass_timestamp: Option<glow::Query>,
     clip_distance_count: u32,
+    applied: AppliedState,
 }
 
 impl Default for State {
@@ -69,6 +99,7 @@ impl Default for State {
             current_immediates_data: [0; super::MAX_IMMEDIATES],
             end_of_pass_timestamp: Default::default(),
             clip_distance_count: Default::default(),
+            applied: Default::default(),
         }
     }
 }
@@ -118,17 +149,25 @@ impl super::CommandEncoder {
         }
 
         let s = &self.state.stencil;
-        if s.front.function == s.back.function
-            && s.front.mask_read == s.back.mask_read
-            && s.front.reference == s.back.reference
-        {
+        let front = Some((s.front.function, s.front.reference, s.front.mask_read));
+        let back = Some((s.back.function, s.back.reference, s.back.mask_read));
+        let applied = &mut self.state.applied.stencil_func;
+        if applied[0] == front && applied[1] == back {
+            return;
+        }
+        if front == back {
             self.cmd_buffer
                 .commands
                 .push(make(&s.front, glow::FRONT_AND_BACK));
         } else {
-            self.cmd_buffer.commands.push(make(&s.front, glow::FRONT));
-            self.cmd_buffer.commands.push(make(&s.back, glow::BACK));
+            if applied[0] != front {
+                self.cmd_buffer.commands.push(make(&s.front, glow::FRONT));
+            }
+            if applied[1] != back {
+                self.cmd_buffer.commands.push(make(&s.back, glow::BACK));
+            }
         }
+        *applied = [front, back];
     }
 
     fn rebind_vertex_data(&mut self, first_instance: u32) {
@@ -200,6 +239,10 @@ impl super::CommandEncoder {
                 let sampler = slot
                     .sampler_index
                     .and_then(|si| self.state.samplers[si as usize]);
+                if self.state.applied.samplers[texture_index] == Some(sampler) {
+                    continue;
+                }
+                self.state.applied.samplers[texture_index] = Some(sampler);
                 self.cmd_buffer
                     .commands
                     .push(C::BindSampler(texture_index as u32, sampler));
@@ -230,7 +273,10 @@ impl super::CommandEncoder {
     }
 
     fn set_pipeline_inner(&mut self, inner: &super::PipelineInner) {
-        self.cmd_buffer.commands.push(C::SetProgram(inner.program));
+        if self.state.applied.program != Some(inner.program) {
+            self.state.applied.program = Some(inner.program);
+            self.cmd_buffer.commands.push(C::SetProgram(inner.program));
+        }
 
         self.state
             .first_instance_location
@@ -500,6 +546,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         desc: &crate::RenderPassDescriptor<super::QuerySet, super::TextureView>,
     ) -> Result<(), crate::DeviceError> {
         debug_assert!(self.state.end_of_pass_timestamp.is_none());
+        self.state.applied = Default::default();
+        self.state.stencil.front.reference = 0;
+        self.state.stencil.back.reference = 0;
         if let Some(ref t) = desc.timestamp_writes {
             if let Some(index) = t.beginning_of_pass_write_index {
                 unsafe { self.write_timestamp(t.query_set, index) }
@@ -771,6 +820,22 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         }
                         _ => unreachable!(),
                     };
+                    let binding = AppliedBuffer {
+                        target,
+                        slot,
+                        buffer: raw,
+                        offset,
+                        size,
+                    };
+                    let applied = &mut self.state.applied.buffers;
+                    match applied
+                        .iter_mut()
+                        .find(|b| b.target == target && b.slot == slot)
+                    {
+                        Some(existing) if *existing == binding => continue,
+                        Some(existing) => *existing = binding,
+                        None => applied.push(binding),
+                    }
                     self.cmd_buffer.commands.push(C::BindBuffer {
                         target,
                         slot,
@@ -789,8 +854,18 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     aspects,
                     ref mip_levels,
                 } => {
-                    dirty_textures |= 1 << slot;
                     self.state.texture_slots[slot as usize].tex_target = target;
+                    let binding = Some(AppliedTexture {
+                        texture: raw,
+                        target,
+                        aspects,
+                        mip_levels: mip_levels.clone(),
+                    });
+                    if self.state.applied.textures[slot as usize] == binding {
+                        continue;
+                    }
+                    self.state.applied.textures[slot as usize] = binding;
+                    dirty_textures |= 1 << slot;
                     self.cmd_buffer.commands.push(C::BindTexture {
                         slot,
                         texture: raw,
@@ -946,36 +1021,50 @@ impl crate::CommandEncoder for super::CommandEncoder {
         }
         if let Some(ref depth) = pipeline.depth {
             aspects |= crate::FormatAspects::DEPTH;
-            self.cmd_buffer.commands.push(C::SetDepth(depth.clone()));
+            if self.state.applied.depth.as_ref() != Some(depth) {
+                self.state.applied.depth = Some(depth.clone());
+                self.cmd_buffer.commands.push(C::SetDepth(depth.clone()));
+            }
         }
         if let Some(ref stencil) = pipeline.stencil {
             aspects |= crate::FormatAspects::STENCIL;
-            self.state.stencil = stencil.clone();
+            let mut stencil = stencil.clone();
+            stencil.front.reference = self.state.stencil.front.reference;
+            stencil.back.reference = self.state.stencil.back.reference;
+            self.state.stencil = stencil;
             self.rebind_stencil_func();
-            if stencil.front.ops == stencil.back.ops
-                && stencil.front.mask_write == stencil.back.mask_write
-            {
-                self.cmd_buffer.commands.push(C::SetStencilOps {
-                    face: glow::FRONT_AND_BACK,
-                    write_mask: stencil.front.mask_write,
-                    ops: stencil.front.ops.clone(),
-                });
-            } else {
-                self.cmd_buffer.commands.push(C::SetStencilOps {
-                    face: glow::FRONT,
-                    write_mask: stencil.front.mask_write,
-                    ops: stencil.front.ops.clone(),
-                });
-                self.cmd_buffer.commands.push(C::SetStencilOps {
-                    face: glow::BACK,
-                    write_mask: stencil.back.mask_write,
-                    ops: stencil.back.ops.clone(),
-                });
+            let stencil = &self.state.stencil;
+            let front = Some((stencil.front.mask_write, stencil.front.ops.clone()));
+            let back = Some((stencil.back.mask_write, stencil.back.ops.clone()));
+            let applied = &mut self.state.applied.stencil_ops;
+            if applied[0] != front || applied[1] != back {
+                if front == back {
+                    self.cmd_buffer.commands.push(C::SetStencilOps {
+                        face: glow::FRONT_AND_BACK,
+                        write_mask: stencil.front.mask_write,
+                        ops: stencil.front.ops.clone(),
+                    });
+                } else {
+                    self.cmd_buffer.commands.push(C::SetStencilOps {
+                        face: glow::FRONT,
+                        write_mask: stencil.front.mask_write,
+                        ops: stencil.front.ops.clone(),
+                    });
+                    self.cmd_buffer.commands.push(C::SetStencilOps {
+                        face: glow::BACK,
+                        write_mask: stencil.back.mask_write,
+                        ops: stencil.back.ops.clone(),
+                    });
+                }
+                *applied = [front, back];
             }
         }
-        self.cmd_buffer
-            .commands
-            .push(C::ConfigureDepthStencil(aspects));
+        if self.state.applied.depth_stencil_aspects != Some(aspects) {
+            self.state.applied.depth_stencil_aspects = Some(aspects);
+            self.cmd_buffer
+                .commands
+                .push(C::ConfigureDepthStencil(aspects));
+        }
 
         // set multisampling state
         if pipeline.alpha_to_coverage_enabled != self.state.alpha_to_coverage_enabled {
@@ -1222,6 +1311,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
     unsafe fn begin_compute_pass(&mut self, desc: &crate::ComputePassDescriptor<super::QuerySet>) {
         debug_assert!(self.state.end_of_pass_timestamp.is_none());
+        self.state.applied = Default::default();
         if let Some(ref t) = desc.timestamp_writes {
             if let Some(index) = t.beginning_of_pass_write_index {
                 unsafe { self.write_timestamp(t.query_set, index) }

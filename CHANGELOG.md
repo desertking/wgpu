@@ -42,6 +42,12 @@ Bottom level categories:
 
 ## Unreleased
 
+### Performance
+
+#### GLES
+
+- Skip re-recording depth/stencil state, programs, texture, sampler and uniform buffer bindings that are already set in the current pass, and keep the stencil reference across pipeline changes.
+
 ## v30.0.2 (2026-11-12)
 
 ### Bug Fixes
