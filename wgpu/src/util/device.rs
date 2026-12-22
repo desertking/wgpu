@@ -67,12 +67,12 @@ impl DeviceExt for crate::Device {
 
             let buffer = self.create_buffer(&wgt_descriptor);
 
-            buffer
-                .get_mapped_range_mut(..)
-                .expect("Failed to get mapped range for buffer created with mapped_at_creation")
-                .slice(..unpadded_size as usize)
-                .copy_from_slice(descriptor.contents);
-            buffer.unmap();
+            if let Ok(mut view) = buffer.get_mapped_range_mut(..) {
+                view.slice(..unpadded_size as usize)
+                    .copy_from_slice(descriptor.contents);
+                drop(view);
+                buffer.unmap();
+            }
 
             buffer
         }
