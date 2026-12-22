@@ -270,7 +270,7 @@ bitflags::bitflags! {
 
 type BindTarget = u32;
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum VertexAttribKind {
     #[default]
     Float, // glVertexAttribPointer
@@ -684,14 +684,14 @@ pub struct ShaderModule {
 
 impl crate::DynShaderModule for ShaderModule {}
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct VertexFormatDesc {
     element_count: i32,
     element_format: u32,
     attrib_kind: VertexAttribKind,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct AttributeDesc {
     location: u32,
     offset: u32,
@@ -1048,6 +1048,9 @@ enum Command {
         buffer: Option<glow::Buffer>,
         buffer_desc: VertexBufferDesc,
         attribute_desc: AttributeDesc,
+        bind_buffer: bool,
+        enable: bool,
+        set_divisor: bool,
     },
     UnsetVertexAttribute(u32),
     SetVertexBuffer {

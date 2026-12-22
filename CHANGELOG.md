@@ -47,6 +47,7 @@ Bottom level categories:
 #### GLES
 
 - Skip re-recording depth/stencil state, programs, texture, sampler and uniform buffer bindings that are already set in the current pass, and keep the stencil reference across pipeline changes.
+- Without `VERTEX_BUFFER_LAYOUT` (e.g. WebGL2), keep vertex attributes enabled across pipeline changes and skip re-binding the array buffer, enabling arrays and setting divisors when they did not change.
 
 ## v30.0.2 (2026-11-12)
 

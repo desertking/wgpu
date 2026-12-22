@@ -20,6 +20,13 @@ struct AppliedTexture {
 }
 
 #[derive(Clone, PartialEq)]
+struct AppliedAttribute {
+    buffer: glow::Buffer,
+    buffer_desc: super::VertexBufferDesc,
+    attribute_desc: super::AttributeDesc,
+}
+
+#[derive(Clone, PartialEq)]
 struct AppliedBuffer {
     target: super::BindTarget,
     slot: u32,
@@ -38,6 +45,8 @@ struct AppliedState {
     textures: [Option<AppliedTexture>; super::MAX_TEXTURE_SLOTS],
     samplers: [Option<Option<glow::Sampler>>; super::MAX_TEXTURE_SLOTS],
     buffers: alloc::vec::Vec<AppliedBuffer>,
+    array_buffer: Option<glow::Buffer>,
+    attributes: [Option<AppliedAttribute>; super::MAX_VERTEX_ATTRIBUTES],
 }
 
 pub(super) struct State {
@@ -217,13 +226,33 @@ impl super::CommandEncoder {
                 if buffer_desc.step == wgt::VertexStepMode::Instance {
                     attribute_desc.offset += buffer_desc.stride * first_instance;
                 }
+                vbuf_mask |= 1 << attribute.buffer_index;
+
+                let applied = AppliedAttribute {
+                    buffer: vb.raw,
+                    buffer_desc: buffer_desc.clone(),
+                    attribute_desc: attribute_desc.clone(),
+                };
+                let slot = &mut self.state.applied.attributes[attribute.location as usize];
+                if slot.as_ref() == Some(&applied) {
+                    continue;
+                }
+                let enable = slot.is_none();
+                let set_divisor = slot
+                    .as_ref()
+                    .is_none_or(|previous| previous.buffer_desc.step != buffer_desc.step);
+                *slot = Some(applied);
+                let bind_buffer = self.state.applied.array_buffer != Some(vb.raw);
+                self.state.applied.array_buffer = Some(vb.raw);
 
                 self.cmd_buffer.commands.push(C::SetVertexAttribute {
                     buffer: Some(vb.raw),
                     buffer_desc,
                     attribute_desc,
+                    bind_buffer,
+                    enable,
+                    set_divisor,
                 });
-                vbuf_mask |= 1 << attribute.buffer_index;
             }
             self.state.dirty_vbuf_mask ^= vbuf_mask;
         }
@@ -960,10 +989,21 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     buffer: None,
                     buffer_desc: vb.clone(),
                     attribute_desc: vat.clone(),
+                    bind_buffer: true,
+                    enable: true,
+                    set_divisor: true,
                 });
             }
         } else {
             for vat in &self.state.vertex_attributes {
+                if pipeline
+                    .vertex_attributes
+                    .iter()
+                    .any(|new| new.location == vat.location)
+                {
+                    continue;
+                }
+                self.state.applied.attributes[vat.location as usize] = None;
                 self.cmd_buffer
                     .commands
                     .push(C::UnsetVertexAttribute(vat.location));
