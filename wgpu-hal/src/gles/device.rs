@@ -260,7 +260,7 @@ impl super::Device {
             | naga::ShaderStage::Miss => unreachable!(),
         };
 
-        let raw = unsafe { gl.create_shader(target) }.unwrap();
+        let raw = unsafe { gl.create_shader(target) }.map_err(|_| crate::DeviceError::Lost)?;
         #[cfg(native)]
         if gl.supports_debug() {
             let name = raw.0.get();
@@ -471,7 +471,7 @@ impl super::Device {
             naga::back::glsl::Version::Embedded { version, .. } => format!("{version} es"),
             naga::back::glsl::Version::Desktop(version) => format!("{version}"),
         };
-        let program = unsafe { gl.create_program() }.unwrap();
+        let program = unsafe { gl.create_program() }.map_err(|_| crate::DeviceError::Lost)?;
         #[cfg(native)]
         if let Some(label) = label {
             if private_caps.contains(PrivateCapabilities::DEBUG_FNS) {
@@ -883,7 +883,7 @@ impl crate::Device for super::Device {
             && desc.dimension == wgt::TextureDimension::D2
             && desc.size.depth_or_array_layers == 1
         {
-            let raw = unsafe { gl.create_renderbuffer().unwrap() };
+            let raw = unsafe { gl.create_renderbuffer() }.map_err(|_| crate::DeviceError::Lost)?;
             unsafe { gl.bind_renderbuffer(glow::RENDERBUFFER, Some(raw)) };
             if desc.sample_count > 1 {
                 unsafe {
@@ -921,7 +921,7 @@ impl crate::Device for super::Device {
             unsafe { gl.bind_renderbuffer(glow::RENDERBUFFER, None) };
             super::TextureInner::Renderbuffer { raw }
         } else {
-            let raw = unsafe { gl.create_texture().unwrap() };
+            let raw = unsafe { gl.create_texture() }.map_err(|_| crate::DeviceError::Lost)?;
             let target = super::Texture::get_info_from_desc(desc);
 
             unsafe { gl.bind_texture(target, Some(raw)) };
@@ -1158,7 +1158,7 @@ impl crate::Device for super::Device {
     ) -> Result<super::Sampler, crate::DeviceError> {
         let gl = &self.shared.context.lock();
 
-        let raw = unsafe { gl.create_sampler().unwrap() };
+        let raw = unsafe { gl.create_sampler() }.map_err(|_| crate::DeviceError::Lost)?;
 
         let (min, mag) =
             conv::map_filter_modes(desc.min_filter, desc.mag_filter, desc.mipmap_filter);
